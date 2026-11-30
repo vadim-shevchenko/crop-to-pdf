@@ -12,9 +12,10 @@ Pipeline per image:
      and crop to it (with a configurable margin).
   2. Rotate 90 degrees clockwise (exact transpose, no resampling).
   3. Crop the rotated image to --crop-width x --crop-height taken from the
-     right/top corner of the rotated image (default 2396x1656). If a rotated
-     image is smaller than the requested size it is padded with white so the
-     output is always exactly the requested size.
+     right/top corner of the rotated image (default 2396x1656). Skip this step
+     with --no-fixed-crop. If a rotated image is smaller than the requested
+     size it is padded with white so the output is always exactly the
+     requested size.
   4. Tag the result with --dpi (default 300).
 
 By default the images are combined into one PDF whose page size is
@@ -124,14 +125,16 @@ def collect_images(input_dir):
     return sorted(images, key=lambda p: p.name)
 
 
-def process_image(path, margin, threshold, crop_width, crop_height):
+def process_image(path, margin, threshold, crop_width, crop_height,
+                  crop_fixed=True):
     """Open, content-crop, rotate 90 CW, then fixed-crop from right/top."""
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.load()
         im = crop_to_content(im, margin=margin, threshold=threshold)
         im = rotate_clockwise_90(im)
-        im = crop_fixed_from_right_top(im, crop_width, crop_height)
+        if crop_fixed:
+            im = crop_fixed_from_right_top(im, crop_width, crop_height)
         return im
 
 
@@ -208,6 +211,13 @@ def main(argv=None):
         help="Skip PDF creation; save individual numbered JPEG files instead",
     )
     parser.add_argument(
+        "--no-fixed-crop",
+        action="store_true",
+        help="Skip the fixed right/top corner crop after rotation (step 3); "
+             "images keep their rotated size. --crop-width/--crop-height are "
+             "ignored when this is set.",
+    )
+    parser.add_argument(
         "--margin",
         type=int,
         default=20,
@@ -223,13 +233,15 @@ def main(argv=None):
         "--crop-width",
         type=int,
         default=2396,
-        help="Final cropped image width in pixels (default: 2396)",
+        help="Final cropped image width in pixels (default: 2396). Only "
+             "applies when the fixed corner crop is enabled.",
     )
     parser.add_argument(
         "--crop-height",
         type=int,
         default=1656,
-        help="Final cropped image height in pixels (default: 1656)",
+        help="Final cropped image height in pixels (default: 1656). Only "
+             "applies when the fixed corner crop is enabled.",
     )
     parser.add_argument(
         "--dpi",
@@ -261,7 +273,8 @@ def main(argv=None):
     for path in image_paths:
         try:
             im = process_image(path, args.margin, args.threshold,
-                               args.crop_width, args.crop_height)
+                               args.crop_width, args.crop_height,
+                               crop_fixed=not args.no_fixed_crop)
             processed.append(im)
             print(f"  {path.name}: {im.size[0]}x{im.size[1]} @ {args.dpi} dpi")
         except Exception as exc:  # keep going with the remaining images
