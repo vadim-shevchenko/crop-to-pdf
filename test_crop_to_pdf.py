@@ -308,8 +308,7 @@ class PipelineTest(unittest.TestCase):
             path = Path(directory) / "page.png"
             gradient_photo().save(path)
             rotated = process_image(
-                path, margin=0, threshold=DEFAULT_THRESHOLD,
-                crop_width=2396, crop_height=1656, crop_fixed=False,
+                path, margin=0, threshold=DEFAULT_THRESHOLD, rotate=90,
                 min_ink_fraction=DEFAULT_MIN_INK_FRACTION,
             )
 
@@ -325,10 +324,61 @@ class PipelineTest(unittest.TestCase):
             output = Path(directory) / "result.pdf"
             status = main([
                 "--input-dir", directory, "--output", str(output),
-                "--no-fixed-crop", "--min-ink-fraction", "0.01",
+                "--min-ink-fraction", "0.01",
             ])
             self.assertEqual(status, 0)
             self.assertTrue(output.is_file())
+
+    def test_crop_and_anchor_replace_fixed_corner_crop(self):
+        """The main branch's crop geometry produces an exact fixed-size output."""
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / "page.png"
+            gradient_photo().save(photo)
+            prefix = Path(directory) / "result"
+            status = main([
+                "--input-dir", directory, "--no-pdf", "--output", str(prefix),
+                "--rotate", "90", "--crop", "4x3+0+0", "--crop-anchor", "tr",
+            ])
+
+            self.assertEqual(status, 0)
+            with Image.open(prefix.with_name("result_001.jpg")) as saved:
+                self.assertEqual(saved.size, (4, 3))
+
+
+class RemovedFixedCropArgumentsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.input_dir = Path(tmp.name)
+        Image.new("RGB", (8, 6), "white").save(self.input_dir / "page.png")
+
+    def test_fixed_crop_flags_are_not_accepted_by_the_cli(self):
+        """Only --crop and --crop-anchor may request a fixed-size crop."""
+        for flag in (
+            ["--fixed-crop"],
+            ["--no-fixed-crop"],
+            ["--crop-width", "4"],
+            ["--crop-height", "3"],
+        ):
+            with self.subTest(flag=flag):
+                log = io.StringIO()
+                with redirect_stdout(log), redirect_stderr(log):
+                    with self.assertRaises(SystemExit) as caught:
+                        main([
+                            "-i", str(self.input_dir),
+                            "-o", str(self.input_dir / "out.pdf"),
+                            *flag,
+                        ])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("unrecognized arguments", log.getvalue())
+
+    def test_process_image_rejects_fixed_crop_keywords(self):
+        """The Python API follows the CLI in exposing only --crop-style geometry."""
+        with self.assertRaises(TypeError):
+            process_image(
+                self.input_dir / "page.png", 0, DEFAULT_THRESHOLD,
+                crop_width=4, crop_fixed=False,
+            )
 
 
 if __name__ == "__main__":

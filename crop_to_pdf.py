@@ -13,10 +13,8 @@ Pipeline per image:
   2. Rotate clockwise by --rotate (0/90/180/270, default 0; exact transpose,
      no resampling).
   3. If --crop WxH+X+Y is given, crop the rotated image to exactly WxH. X and Y
-     shift inward from --crop-anchor (tl/tr/bl/br, default tl). Alternatively,
-     --fixed-crop applies the original right/top corner crop of
-     --crop-width x --crop-height (default 2396x1656). White padding is added
-     where a crop box extends past an image edge.
+     shift inward from --crop-anchor (tl/tr/bl/br, default tl). White padding
+     is added where a crop box extends past an image edge.
   4. Tag the result with --dpi (default 300).
 
 By default the images are combined into one PDF whose page size is
@@ -28,7 +26,8 @@ the JPEG quality while keeping the pixel dimensions and DPI unchanged.
 Usage:
     python crop_to_pdf.py --output result.pdf
     python crop_to_pdf.py --input-dir ./photos --output result.pdf \
-        --rotate 90 --fixed-crop --dpi 300 --margin 25 --threshold 155
+        --crop 2396x1656+0+0 --crop-anchor tr --rotate 90 \
+        --dpi 300 --margin 25 --threshold 155
     python crop_to_pdf.py --input-dir ./photos --output result.pdf \
         --crop 2396x1656+10+20 --crop-anchor tr --rotate 90
     python crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
@@ -61,9 +60,6 @@ EDGE_STRIP = 30           # pixels on each side of a candidate page edge
 EDGE_GAP = 3              # ignore pixels immediately around the edge itself
 EDGE_SMOOTH = 5           # box filter width for the brightness profile
 EDGE_MIN_CONTRAST = 10    # minimum paper-to-background brightness step
-
-DEFAULT_CROP_WIDTH = 2396
-DEFAULT_CROP_HEIGHT = 1656
 
 CROP_PATTERN = re.compile(r"^(\d+)x(\d+)\+(\d+)\+(\d+)$")
 
@@ -227,11 +223,6 @@ def rotate_clockwise(image, degrees):
     return image if transpose is None else image.transpose(transpose)
 
 
-def rotate_clockwise_90(image):
-    """Rotate *image* 90 degrees clockwise (exact transpose, no resampling)."""
-    return rotate_clockwise(image, 90)
-
-
 def crop_origin(image_size, crop, anchor):
     """Return the crop box's top-left corner for *anchor* on *image_size*."""
     width, height = image_size
@@ -268,14 +259,6 @@ def crop_from_anchor(image, crop, anchor, fill=FILL_COLOR):
     return image.crop((left, top, left + crop.width, top + crop.height))
 
 
-def crop_fixed_from_right_top(image, crop_width=DEFAULT_CROP_WIDTH,
-                              crop_height=DEFAULT_CROP_HEIGHT, fill=FILL_COLOR):
-    """Crop to exactly crop_width x crop_height from the right/top corner."""
-    return crop_from_anchor(
-        image, CropSpec(crop_width, crop_height, 0, 0), "tr", fill=fill,
-    )
-
-
 def collect_images(input_dir, pattern="*"):
     """Return supported image files in *input_dir* whose name matches *pattern*, sorted."""
     images = [
@@ -287,36 +270,15 @@ def collect_images(input_dir, pattern="*"):
     return sorted(images, key=lambda p: p.name)
 
 
-def process_image(path, margin, threshold, crop=None, crop_anchor="tl", rotate=None, *,
-                  min_ink_fraction=DEFAULT_MIN_INK_FRACTION,
-                  crop_width=None, crop_height=None, crop_fixed=None):
-    """
-    Open, content-crop, rotate clockwise, then crop from an anchor if requested.
-
-    *crop* uses the main branch's WxH+X+Y geometry. *crop_fixed*, optionally
-    sized with *crop_width*/*crop_height*, is the original right/top corner
-    crop; it is applied before *crop* when both are supplied. Calls using those
-    legacy arguments rotate 90 degrees unless *rotate* is given explicitly.
-    """
-    if rotate is None:
-        rotate = 90 if (crop_fixed is not None
-                        or crop_width is not None
-                        or crop_height is not None) else 0
+def process_image(path, margin, threshold, crop=None, crop_anchor="tl", rotate=0, *,
+                  min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
+    """Open, content-crop, rotate clockwise, then crop from an anchor if requested."""
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.load()
         im = crop_to_content(im, margin=margin, threshold=threshold,
                              min_ink_fraction=min_ink_fraction)
         im = rotate_clockwise(im, rotate)
-        if crop_width is not None or crop_height is not None:
-            if crop_fixed is None:
-                crop_fixed = True
-        if crop_fixed:
-            im = crop_fixed_from_right_top(
-                im,
-                crop_width if crop_width is not None else DEFAULT_CROP_WIDTH,
-                crop_height if crop_height is not None else DEFAULT_CROP_HEIGHT,
-            )
         if crop is not None:
             im = crop_from_anchor(im, crop, crop_anchor)
         return im
@@ -440,34 +402,6 @@ def main(argv=None):
         default="tl",
         help="Corner the --crop offsets are measured from: tl, tr, bl, br (default: tl)",
     )
-    fixed_group = parser.add_mutually_exclusive_group()
-    fixed_group.add_argument(
-        "--fixed-crop",
-        dest="fixed_crop",
-        action="store_true",
-        default=None,
-        help="Crop to --crop-width x --crop-height from the right/top corner after rotation",
-    )
-    fixed_group.add_argument(
-        "--no-fixed-crop",
-        dest="fixed_crop",
-        action="store_false",
-        help="Skip the right/top corner crop (accepted for compatibility; it is off by default)",
-    )
-    parser.add_argument(
-        "--crop-width",
-        type=int,
-        default=None,
-        metavar="PIXELS",
-        help=f"Width for --fixed-crop (default: {DEFAULT_CROP_WIDTH}); enables it when set",
-    )
-    parser.add_argument(
-        "--crop-height",
-        type=int,
-        default=None,
-        metavar="PIXELS",
-        help=f"Height for --fixed-crop (default: {DEFAULT_CROP_HEIGHT}); enables it when set",
-    )
     parser.add_argument(
         "--dpi",
         type=int,
@@ -481,15 +415,6 @@ def main(argv=None):
         help="Maximum output JPEG file size in MB (default: 1.0). Only applies with --no-pdf.",
     )
     args = parser.parse_args(argv)
-
-    fixed_crop = args.fixed_crop
-    if args.crop_width is not None or args.crop_height is not None:
-        if fixed_crop is None:
-            fixed_crop = True
-    if fixed_crop is None:
-        fixed_crop = False
-    if fixed_crop and args.crop is not None:
-        parser.error("--crop cannot be combined with --fixed-crop/--crop-width/--crop-height")
 
     input_dir = Path(args.input_dir)
     if not input_dir.is_dir():
@@ -510,8 +435,6 @@ def main(argv=None):
                 path, args.margin, args.threshold,
                 crop=args.crop, crop_anchor=args.crop_anchor, rotate=args.rotate,
                 min_ink_fraction=args.min_ink_fraction,
-                crop_width=args.crop_width, crop_height=args.crop_height,
-                crop_fixed=fixed_crop,
             )
             processed.append(im)
             print(f"  {path.name}: {im.size[0]}x{im.size[1]} @ {args.dpi} dpi")
