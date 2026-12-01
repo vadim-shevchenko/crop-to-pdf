@@ -188,7 +188,7 @@ def find_content_box(image, threshold=DEFAULT_THRESHOLD,
     return top, left, bottom, right
 
 
-def crop_to_content(image, margin=20, threshold=DEFAULT_THRESHOLD,
+def crop_to_content(image, margin=0, threshold=DEFAULT_THRESHOLD,
                     min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
     """Crop *image* to its document content with *margin* pixels around it."""
     box = find_content_box(image, threshold, min_ink_fraction)
@@ -364,7 +364,7 @@ def main(argv=None):
     parser.add_argument(
         "--margin",
         type=int,
-        default=20,
+        default=0,
         help="Extra margin (pixels) kept around the detected content (default: 20)",
     )
     parser.add_argument(
