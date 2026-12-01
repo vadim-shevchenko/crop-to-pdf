@@ -2,20 +2,20 @@
 """
 crop_to_pdf.py
 
-Crop photos of documents to their document content, rotate them clockwise,
-then optionally crop to a fixed size from a chosen corner, and either combine
-the results into a single landscape PDF or save them as numbered JPEG files.
+Crop photos of documents to a chosen corner or their detected content, rotate
+them clockwise, and either combine the results into a single landscape PDF or
+save them as numbered JPEG files.
 
 Pipeline per image:
-  1. Auto-detect the document bounding box using dark-pixel density (which
-     ignores speckles/shadows) and, when visible, the page edge; crop to it
-     with a configurable margin.
+  1. If --crop WxH+X+Y is given, crop the source image to exactly WxH. X and Y
+     shift inward from --crop-anchor (tl/tr/bl/br, default tl); this replaces
+     the automatic content crop. White padding is added where a crop box
+     extends past an image edge. Otherwise, auto-detect the document bounding
+     box using dark-pixel density (which ignores speckles/shadows) and, when
+     visible, the page edge; crop to it with a configurable margin.
   2. Rotate clockwise by --rotate (0/90/180/270, default 0; exact transpose,
      no resampling).
-  3. If --crop WxH+X+Y is given, crop the rotated image to exactly WxH. X and Y
-     shift inward from --crop-anchor (tl/tr/bl/br, default tl). White padding
-     is added where a crop box extends past an image edge.
-  4. Tag the result with --dpi (default 300).
+  3. Tag the result with --dpi (default 300).
 
 By default the images are combined into one PDF whose page size is
 pixels / dpi inches. With --no-pdf, each image is saved as a separate JPEG
@@ -26,12 +26,12 @@ the JPEG quality while keeping the pixel dimensions and DPI unchanged.
 Usage:
     python crop_to_pdf.py --output result.pdf
     python crop_to_pdf.py --input-dir ./photos --output result.pdf \
-        --crop 2396x1656+0+0 --crop-anchor tr --rotate 90 \
-        --dpi 300 --margin 25 --threshold 155
+        --crop 1656x2396+0+0 --crop-anchor tl --rotate 90 \
+        --dpi 300
     python crop_to_pdf.py --input-dir ./photos --output result.pdf \
-        --crop 2396x1656+10+20 --crop-anchor tr --rotate 90
+        --crop 1656x2396+20+10 --crop-anchor tl --rotate 90
     python crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
-        --crop 2396x1656+0+0 --dpi 300 --max-size 1
+        --crop 1656x2396+0+0 --dpi 300 --max-size 1
 
 Requirements:
     pip install pillow numpy
@@ -272,15 +272,19 @@ def collect_images(input_dir, pattern="*"):
 
 def process_image(path, margin, threshold, crop=None, crop_anchor="tl", rotate=0, *,
                   min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
-    """Open, content-crop, rotate clockwise, then crop from an anchor if requested."""
+    """
+    Open, crop from an anchor on the source (or content-crop automatically),
+    then rotate clockwise. A manual crop replaces the automatic content crop.
+    """
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.load()
-        im = crop_to_content(im, margin=margin, threshold=threshold,
-                             min_ink_fraction=min_ink_fraction)
-        im = rotate_clockwise(im, rotate)
         if crop is not None:
             im = crop_from_anchor(im, crop, crop_anchor)
+        else:
+            im = crop_to_content(im, margin=margin, threshold=threshold,
+                                 min_ink_fraction=min_ink_fraction)
+        im = rotate_clockwise(im, rotate)
         return im
 
 
@@ -365,42 +369,47 @@ def main(argv=None):
         "--margin",
         type=int,
         default=0,
-        help="Extra margin (pixels) kept around the detected content (default: 20)",
+        help="Extra margin (pixels) kept around the detected content when "
+             "auto-cropping (default: 0). Ignored when --crop is supplied.",
     )
     parser.add_argument(
         "--threshold",
         type=int,
         default=DEFAULT_THRESHOLD,
         help="Grayscale darkness threshold for content detection, 0-255 "
-             f"(default: {DEFAULT_THRESHOLD})",
+             f"(default: {DEFAULT_THRESHOLD}). Ignored when --crop is supplied.",
     )
     parser.add_argument(
         "--min-ink-fraction",
         type=float,
         default=DEFAULT_MIN_INK_FRACTION,
         help="Minimum fraction of dark pixels required for a row/column to "
-             f"count as content (default: {DEFAULT_MIN_INK_FRACTION})",
+             f"count as content (default: {DEFAULT_MIN_INK_FRACTION}). "
+             "Ignored when --crop is supplied.",
     )
     parser.add_argument(
         "--rotate",
         type=int,
         choices=(0, 90, 180, 270),
         default=0,
-        help="Clockwise rotation in degrees after content cropping (default: 0)",
+        help="Clockwise rotation in degrees, applied after cropping "
+             "(automatic or --crop) (default: 0)",
     )
     parser.add_argument(
         "--crop",
         type=parse_crop,
         metavar="WxH+X+Y",
         default=None,
-        help="Crop to WxH after rotation, with X/Y shifted inward from --crop-anchor. "
-             "No crop is applied when omitted.",
+        help="Crop the source image to WxH before rotation, with X/Y shifted "
+             "inward from --crop-anchor. Skips automatic content cropping. "
+             "No manual crop is applied when omitted.",
     )
     parser.add_argument(
         "--crop-anchor",
         choices=("tl", "tr", "bl", "br"),
         default="tl",
-        help="Corner the --crop offsets are measured from: tl, tr, bl, br (default: tl)",
+        help="Corner of the source image the --crop offsets are measured from: "
+             "tl, tr, bl, br (default: tl)",
     )
     parser.add_argument(
         "--dpi",

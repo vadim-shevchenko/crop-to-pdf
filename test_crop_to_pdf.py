@@ -215,11 +215,27 @@ class MainCropTests(unittest.TestCase):
                 )
                 self.assertLess(abs(mean_brightness(saved) - brightness), 30)
 
-    def test_crop_is_applied_after_rotation(self):
+    def test_crop_is_applied_before_rotation(self):
+        # Top-left 2x2 is white, the rest is black. A top-left crop of the
+        # source keeps the white quadrant; cropping after a 90-degree rotation
+        # would take the black bottom-left quadrant instead.
+        source = Image.new("RGB", (4, 4), (0, 0, 0))
+        source.paste((255, 255, 255), (0, 0, 2, 2))
+
         saved = self.save_single_jpeg(
-            quadrant_image(), "--rotate", "90", "--crop", "2x2+1+1",
-            "--crop-anchor", "tr",
+            source, "--rotate", "90", "--crop", "2x2+0+0", "--crop-anchor", "tl",
         )
+
+        self.assertGreater(mean_brightness(saved), 220)
+
+    def test_crop_skips_automatic_content_crop(self):
+        # The black square is the detected content. Auto-cropping first would
+        # reduce the image to that square, so a top-left manual crop would be
+        # black. Cropping the source instead keeps the white top-left corner.
+        source = Image.new("RGB", (10, 10), (255, 255, 255))
+        source.paste((0, 0, 0), (5, 5, 7, 7))
+
+        saved = self.save_single_jpeg(source, "--crop", "2x2+0+0")
 
         self.assertGreater(mean_brightness(saved), 220)
 
@@ -330,7 +346,7 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue(output.is_file())
 
     def test_crop_and_anchor_replace_fixed_corner_crop(self):
-        """The main branch's crop geometry produces an exact fixed-size output."""
+        """A fixed crop on the source is rotated to an exact-size output."""
         with tempfile.TemporaryDirectory() as directory:
             photo = Path(directory) / "page.png"
             gradient_photo().save(photo)
@@ -342,7 +358,7 @@ class PipelineTest(unittest.TestCase):
 
             self.assertEqual(status, 0)
             with Image.open(prefix.with_name("result_001.jpg")) as saved:
-                self.assertEqual(saved.size, (4, 3))
+                self.assertEqual(saved.size, (3, 4))
 
 
 class RemovedFixedCropArgumentsTests(unittest.TestCase):

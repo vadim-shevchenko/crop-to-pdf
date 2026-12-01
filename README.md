@@ -5,15 +5,16 @@
 
 ```bash
 python3 crop_to_pdf.py --output result.pdf
-# robust crop of a photographed page, rotate clockwise, then crop 2396x1656
-# from the right/top corner:
+# manual crop of 1656x2396 from the source's top-left corner (the final
+# right/top corner after rotation), then rotate clockwise into landscape:
 python3 crop_to_pdf.py --input-dir ./photos --output result.pdf \
-    --crop 2396x1656+0+0 --crop-anchor tr --rotate 90 \
-    --dpi 300 --margin 25 --threshold 155
-# rotate clockwise, then crop 2396x1656 from the top-left corner:
+    --crop 1656x2396+0+0 --crop-anchor tl --rotate 90 \
+    --dpi 300
+# manual crop from the source's bottom-left corner (the final top-left
+# corner after rotation), then rotate clockwise:
 python3 crop_to_pdf.py --input-dir ./photos --output result.pdf \
-    --rotate 90 --crop 2396x1656+0+0 --crop-anchor tl \
-    --dpi 300 --margin 25 --threshold 155
+    --crop 1656x2396+0+0 --crop-anchor bl --rotate 90 \
+    --dpi 300
 ```
 
 ## `--no-pdf` mode — save individual numbered JPEG files
@@ -21,15 +22,17 @@ With `--no-pdf`, PDF creation is skipped. `--output` becomes the prefix for the
 output JPEG files, which are numbered according to the name-sorted order:
 `<output>_001.jpg`, `<output>_002.jpg`, ...
 
-By default each image is kept at its rotated size. Add `--crop` to produce a
-fixed size instead. `--max-size` caps each file in MB (default 1.0)
-by lowering JPEG quality while keeping dimensions and DPI unchanged.
+Without `--crop`, each image is auto-cropped to its detected content and then
+rotated, so it keeps its rotated size. Add `--crop` to crop the source image to
+a fixed size before rotation; the manual crop replaces the automatic content
+crop. `--max-size` caps each file in MB (default 1.0) by lowering JPEG quality
+while keeping dimensions and DPI unchanged.
 
 ```bash
 # JPEG output, prefixed 'cropped', max 1 MB per file, no cropping
 python3 crop_to_pdf.py --no-pdf --output cropped --max-size 1
 
-# Custom size cap (e.g. 500 KB) and input directory
+# Custom size cap (e.g. 500 KB) and a manual crop from the bottom-right corner
 python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
     --crop 2396x1656+0+0 --crop-anchor br --dpi 300 --max-size 0.5
 ```
@@ -42,43 +45,64 @@ python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
 | `--no-pdf` | off | Save numbered JPEGs instead of a PDF |
 | `-i, --input-dir` | `.` | Directory with source images |
 | `-g, --glob` | `*` | Glob pattern for source file names (e.g. `'scan-*.jpg'`); matched against names in `--input-dir`, not subdirectories |
-| `--margin` | 20 | Extra margin (px) around detected content |
-| `--threshold` | 155 | Grayscale darkness threshold for content (0-255) |
-| `--min-ink-fraction` | 0.01 | Minimum fraction of dark pixels required in a row/column to count as content |
-| `--rotate` | 0 | Clockwise rotation in degrees: 0, 90, 180 or 270; applied after content cropping and before `--crop` |
-| `--crop` | none | Crop geometry `WxH+X+Y` applied after rotation; omit to keep the rotated size |
-| `--crop-anchor` | `tl` | Corner the `--crop` X/Y offsets are measured from: `tl`, `tr`, `bl`, `br` |
+| `--margin` | 0 | Extra margin (px) around detected content; used only without `--crop` |
+| `--threshold` | 155 | Grayscale darkness threshold for content detection (0-255); used only without `--crop` |
+| `--min-ink-fraction` | 0.01 | Minimum fraction of dark pixels required in a row/column to count as content; used only without `--crop` |
+| `--rotate` | 0 | Clockwise rotation in degrees: 0, 90, 180 or 270; applied after cropping (automatic or `--crop`) |
+| `--crop` | none | Crop the source image to `WxH+X+Y` before rotation; replaces automatic content cropping |
+| `--crop-anchor` | `tl` | Corner of the source the `--crop` X/Y offsets are measured from: `tl`, `tr`, `bl`, `br` |
 | `--dpi` | 300 | Target resolution (dpi) |
 | `--max-size` | 1.0 | Max JPEG file size in MB (`--no-pdf` only) |
 
-When `--crop` is supplied, the output is exactly the requested pixel size,
-padding with white where needed.
+When `--crop` is supplied, the cropped source is exactly the requested pixel
+size before rotation, padding with white where needed. `--margin`,
+`--threshold`, and `--min-ink-fraction` only affect the automatic crop and are
+ignored when `--crop` is supplied.
 
-## Rotation and cropping
-`--rotate` turns each content-cropped image clockwise by 0, 90, 180 or 270
-degrees using an exact transpose (no resampling). The default is `0`.
+## Cropping and rotation
+Without `--crop`, each source image is first cropped to its detected document
+content, then rotated. With `--crop`, the manual crop is applied to the source
+image instead and the automatic content crop is skipped, so the crop
+coordinates refer to the original photo; the cropped result is then rotated.
 
-`--crop WxH+X+Y` crops the rotated image to exactly `WxH`. X and Y are
-non-negative shifts measured inward from `--crop-anchor`:
+`--rotate` turns the cropped image clockwise by 0, 90, 180 or 270 degrees using
+an exact transpose (no resampling). The default is `0`.
 
-| Anchor | Crop box position |
-|--------|-------------------|
+`--crop WxH+X+Y` crops the source image to exactly `WxH` before rotation. X and
+Y are non-negative shifts measured inward from `--crop-anchor`:
+
+| Anchor | Crop box position on the source |
+|--------|-------------------------------|
 | `tl` | left = X, top = Y |
 | `tr` | right = width − X, top = Y |
 | `bl` | left = X, bottom = height − Y |
 | `br` | right = width − X, bottom = height − Y |
 
-For example, `--crop 2396x1656+10+20 --crop-anchor tr` takes a 2396×1656 box
-10 px in from the right edge and 20 px down from the top edge. If the box would
-extend past an image edge, white padding is added so the result is always
-exactly `WxH`. `--crop-anchor` has no effect unless `--crop` is supplied.
+For example, `--crop 1656x2396+20+10 --crop-anchor tl --rotate 90` takes a
+1656×2396 box 20 px in from the left edge and 10 px down from the top edge of
+the portrait source, then rotates it clockwise into a 2396×1656 landscape
+page. If the crop box would extend past an image edge, white padding is added
+so the cropped source is always exactly `WxH`; rotation may swap these
+dimensions. `--crop-anchor` has no effect unless `--crop` is supplied.
 
-A right/top corner crop is expressed as `--crop WxH+0+0 --crop-anchor tr`; a
-top-left crop as `--crop WxH+0+0 --crop-anchor tl` (the default anchor).
+Anchor names always refer to the **source image**, not the rotated page. To
+target a corner of the final page, choose the source anchor that rotation moves
+there. For a 90° clockwise rotation:
+
+| Final page corner | Required source anchor |
+|-------------------|------------------------|
+| `tl` | `bl` |
+| `tr` | `tl` |
+| `bl` | `br` |
+| `br` | `tr` |
+
+The mapping changes with `--rotate`; without rotation, the anchor names refer
+to the same corner in both the source and the output.
 
 ## Content detection
-A row or column counts as content only when at least `--min-ink-fraction` of
-its pixels are darker than `--threshold`. This ignores isolated dark pixels
+This automatic crop applies only when `--crop` is omitted. A row or column
+counts as content only when at least `--min-ink-fraction` of its pixels are
+darker than `--threshold`. This ignores isolated dark pixels
 (JPEG noise, shadows, speckles) that would otherwise stretch the box to the
 image edges. If the page edge is visible as a sustained brightness step, the
 box expands to include the page's blank margins. For a photo where the page is
