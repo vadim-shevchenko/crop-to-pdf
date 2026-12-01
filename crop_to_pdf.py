@@ -3,8 +3,8 @@
 crop_to_pdf.py
 
 Crop photos of documents to a chosen corner or their detected content, rotate
-them clockwise, and either combine the results into a single landscape PDF or
-save them as numbered JPEG files.
+them clockwise, and either combine the results into a single PDF or save them
+as numbered JPEG files.
 
 Pipeline per image:
   1. If --crop WxH+X+Y is given, crop the source image to exactly WxH. X and Y
@@ -316,7 +316,7 @@ def save_jpeg_bounded(im, path, dpi, max_size_bytes):
 
 
 def save_pdf(processed, dpi, output):
-    """Save all processed images as one landscape PDF."""
+    """Save all processed images as one PDF."""
     processed[0].save(
         output,
         save_all=True,
@@ -343,7 +343,7 @@ def save_jpegs(processed, dpi, prefix, out_dir, max_size_bytes):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Crop images to document content and combine into a landscape PDF or numbered JPEGs."
+        description="Crop images to document content and combine into a PDF or numbered JPEGs."
     )
     parser.add_argument(
         "-i", "--input-dir",

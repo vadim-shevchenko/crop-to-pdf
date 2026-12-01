@@ -1,12 +1,16 @@
-# Usage
+# crop-to-pdf
 
-## Default mode — combine into a single landscape PDF
+`crop-to-pdf` is a small Python command-line utility for turning photos of documents into clean output files. For each input image, it can auto-detect and crop to the document content, or apply a fixed manual crop (`WxH+X+Y`) from a chosen source corner. It can optionally rotate the cropped result, then either combine all processed images into a single PDF or save them as numbered JPEG files.
+
+## Usage
+
+### Default mode — combine into a single PDF
 `--output` is the PDF file name. Images are sorted by name and each becomes one page.
 
 ```bash
 python3 crop_to_pdf.py --output result.pdf
 # manual crop of 1656x2396 from the source's top-left corner (the final
-# right/top corner after rotation), then rotate clockwise into landscape:
+# right/top corner after rotation), then rotate clockwise:
 python3 crop_to_pdf.py --input-dir ./photos --output result.pdf \
     --crop 1656x2396+0+0 --crop-anchor tl --rotate 90 \
     --dpi 300
@@ -17,7 +21,7 @@ python3 crop_to_pdf.py --input-dir ./photos --output result.pdf \
     --dpi 300
 ```
 
-## `--no-pdf` mode — save individual numbered JPEG files
+### `--no-pdf` mode — save individual numbered JPEG files
 With `--no-pdf`, PDF creation is skipped. `--output` becomes the prefix for the
 output JPEG files, which are numbered according to the name-sorted order:
 `<output>_001.jpg`, `<output>_002.jpg`, ...
@@ -37,7 +41,7 @@ python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
     --crop 2396x1656+0+0 --crop-anchor br --dpi 300 --max-size 0.5
 ```
 
-## Options
+### Options
 
 | Argument | Default | Description |
 |----------|---------|-------------|
@@ -59,7 +63,7 @@ size before rotation, padding with white where needed. `--margin`,
 `--threshold`, and `--min-ink-fraction` only affect the automatic crop and are
 ignored when `--crop` is supplied.
 
-## Cropping and rotation
+### Cropping and rotation
 Without `--crop`, each source image is first cropped to its detected document
 content, then rotated. With `--crop`, the manual crop is applied to the source
 image instead and the automatic content crop is skipped, so the crop
@@ -80,8 +84,8 @@ Y are non-negative shifts measured inward from `--crop-anchor`:
 
 For example, `--crop 1656x2396+20+10 --crop-anchor tl --rotate 90` takes a
 1656×2396 box 20 px in from the left edge and 10 px down from the top edge of
-the portrait source, then rotates it clockwise into a 2396×1656 landscape
-page. If the crop box would extend past an image edge, white padding is added
+the portrait source, then rotates it clockwise into a 2396×1656 page. If the
+crop box would extend past an image edge, white padding is added
 so the cropped source is always exactly `WxH`; rotation may swap these
 dimensions. `--crop-anchor` has no effect unless `--crop` is supplied.
 
@@ -99,7 +103,7 @@ there. For a 90° clockwise rotation:
 The mapping changes with `--rotate`; without rotation, the anchor names refer
 to the same corner in both the source and the output.
 
-## Content detection
+### Content detection
 This automatic crop applies only when `--crop` is omitted. A row or column
 counts as content only when at least `--min-ink-fraction` of its pixels are
 darker than `--threshold`. This ignores isolated dark pixels
@@ -109,7 +113,7 @@ box expands to include the page's blank margins. For a photo where the page is
 shaded but the surround is bright, lower `--threshold` (e.g. 130-155) and/or
 raise `--min-ink-fraction` (e.g. 0.02) until the reported crop looks right.
 
-## Selecting input files
+### Selecting input files
 `--glob` filters image files in `--input-dir` by their file name. Only files with
 a supported image extension are processed, regardless of the pattern.
 
