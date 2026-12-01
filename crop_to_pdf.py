@@ -2,20 +2,19 @@
 """
 crop_to_pdf.py
 
-Crop photos of documents to their document content, rotate them 90 degrees
-clockwise, then crop each rotated image to a fixed size taken from its
-right/top corner, and either combine the results into a single landscape PDF
-or save them as individual numbered JPEG files.
+Crop photos of documents to their document content, optionally rotate them
+clockwise, optionally crop from a chosen corner, and either combine the
+results into a single landscape PDF or save them as numbered JPEG files.
 
 Pipeline per image:
   1. Auto-detect the document content bounding box (non-background pixels)
      and crop to it (with a configurable margin).
-  2. Rotate 90 degrees clockwise (exact transpose, no resampling).
-  3. Crop the rotated image to --crop-width x --crop-height taken from the
-     right/top corner of the rotated image (default 2396x1656). Skip this step
-     with --no-fixed-crop. If a rotated image is smaller than the requested
-     size it is padded with white so the output is always exactly the
-     requested size.
+  2. Rotate clockwise by --rotate (0/90/180/270, default 0; exact transpose,
+     no resampling).
+  3. If --crop WxH+X+Y is given, crop the rotated image to exactly WxH. X and Y
+     shift inward from --crop-anchor (tl/tr/bl/br, default tl). If the box
+     extends past an image edge, white padding is added so the output always
+     has the requested size. No crop is applied when --crop is omitted.
   4. Tag the result with --dpi (default 300).
 
 By default the images are combined into one PDF whose page size is
@@ -26,16 +25,21 @@ the JPEG quality while keeping the pixel dimensions and DPI unchanged.
 
 Usage:
     python crop_to_pdf.py --output result.pdf
+    python crop_to_pdf.py --input-dir ./photos --output result.pdf \
+        --crop 2396x1656+0+0 --crop-anchor tr --rotate 90 --dpi 300
     python crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
-        --crop-width 2396 --crop-height 1656 --dpi 300 --max-size 1
+        --crop 2396x1656+0+0 --dpi 300 --max-size 1
 
 Requirements:
     pip install pillow numpy
 """
 
 import argparse
+import fnmatch
 import io
+import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +50,31 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 FILL_COLOR = (255, 255, 255)  # white padding colour
 DEFAULT_QUALITY = 95
 MIN_QUALITY = 1
+
+CROP_PATTERN = re.compile(r"^(\d+)x(\d+)\+(\d+)\+(\d+)$")
+
+
+@dataclass(frozen=True)
+class CropSpec:
+    """Requested crop geometry: width, height, and offsets from the anchor."""
+
+    width: int
+    height: int
+    x: int
+    y: int
+
+
+def parse_crop(value):
+    """Parse a WxH+X+Y crop geometry into a *CropSpec* for argparse."""
+    match = CROP_PATTERN.fullmatch(value)
+    if not match:
+        raise argparse.ArgumentTypeError(
+            f"invalid crop '{value}': expected WxH+X+Y with non-negative integers"
+        )
+    width, height, x, y = (int(part) for part in match.groups())
+    if width <= 0 or height <= 0:
+        raise argparse.ArgumentTypeError("crop width and height must be positive")
+    return CropSpec(width, height, x, y)
 
 
 def find_content_box(image, threshold=200):
@@ -88,53 +117,79 @@ def crop_to_content(image, margin=20, threshold=200):
     return image.crop((left, top, right, bottom))
 
 
-def rotate_clockwise_90(image):
-    """Rotate *image* 90 degrees clockwise (exact transpose, no resampling)."""
-    # ROTATE_270 counter-clockwise == 90 degrees clockwise
-    return image.transpose(Image.Transpose.ROTATE_270)
+ROTATIONS = {
+    0: None,
+    90: Image.Transpose.ROTATE_270,
+    180: Image.Transpose.ROTATE_180,
+    270: Image.Transpose.ROTATE_90,
+}
 
 
-def crop_fixed_from_right_top(image, crop_width, crop_height, fill=FILL_COLOR):
+def rotate_clockwise(image, degrees):
+    """Rotate *image* clockwise by 0/90/180/270 degrees without resampling."""
+    try:
+        transpose = ROTATIONS[degrees]
+    except KeyError as exc:
+        raise ValueError(f"unsupported rotation: {degrees}") from exc
+    return image if transpose is None else image.transpose(transpose)
+
+
+def crop_origin(image_size, crop, anchor):
+    """Return the crop box's top-left corner for *anchor* on *image_size*."""
+    width, height = image_size
+    left = width - crop.x - crop.width if anchor in ("tr", "br") else crop.x
+    top = height - crop.y - crop.height if anchor in ("bl", "br") else crop.y
+    return left, top
+
+
+def crop_from_anchor(image, crop, anchor, fill=FILL_COLOR):
     """
-    Return *image* cropped to exactly (crop_width, crop_height) taken from its
-    right/top corner. If *image* is smaller than the requested size it is
-    padded with *fill* (anchored to the right/top) so the result always has the
-    requested dimensions.
+    Crop exactly crop.width x crop.height from *image*, measuring X/Y inward
+    from *anchor* (tl/tr/bl/br). White padding is added where the box extends
+    past an image edge.
     """
-    rw, rh = image.size
+    if anchor not in ("tl", "tr", "bl", "br"):
+        raise ValueError(f"unknown crop anchor: {anchor}")
 
-    pad_left = max(0, crop_width - rw)
-    pad_bottom = max(0, crop_height - rh)
-    if pad_left or pad_bottom:
-        padded = Image.new("RGB", (max(rw, crop_width), max(rh, crop_height)), fill)
-        padded.paste(image, (pad_left, 0))
-        image = padded
-        rw, rh = image.size
+    left, top = crop_origin(image.size, crop, anchor)
+    pad_left = max(0, -left)
+    pad_top = max(0, -top)
+    pad_right = max(0, left + crop.width - image.width)
+    pad_bottom = max(0, top + crop.height - image.height)
 
-    left = rw - crop_width
-    top = 0
-    return image.crop((left, top, left + crop_width, top + crop_height))
+    if pad_left or pad_top or pad_right or pad_bottom:
+        canvas = Image.new(
+            "RGB",
+            (image.width + pad_left + pad_right, image.height + pad_top + pad_bottom),
+            fill,
+        )
+        canvas.paste(image, (pad_left, pad_top))
+        image = canvas
+        left, top = crop_origin(image.size, crop, anchor)
+
+    return image.crop((left, top, left + crop.width, top + crop.height))
 
 
-def collect_images(input_dir):
-    """Return all supported image files in *input_dir*, sorted by file name."""
+def collect_images(input_dir, pattern="*"):
+    """Return supported image files in *input_dir* whose name matches *pattern*, sorted."""
     images = [
         p for p in input_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        if p.is_file()
+        and p.suffix.lower() in IMAGE_EXTENSIONS
+        and fnmatch.fnmatchcase(p.name, pattern)
     ]
     return sorted(images, key=lambda p: p.name)
 
 
-def process_image(path, margin, threshold, crop_width, crop_height,
-                  crop_fixed=True):
-    """Open, content-crop, rotate 90 CW, then fixed-crop from right/top."""
+def process_image(path, margin, threshold, crop=None, crop_anchor="tl", rotate=0):
+    """Open, content-crop, rotate clockwise, then optionally crop from *crop_anchor*."""
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.load()
         im = crop_to_content(im, margin=margin, threshold=threshold)
-        im = rotate_clockwise_90(im)
-        if crop_fixed:
-            im = crop_fixed_from_right_top(im, crop_width, crop_height)
+        im = rotate_clockwise(im, rotate)
+        if crop is not None:
+            im = crop_from_anchor(im, crop, crop_anchor)
         return im
 
 
@@ -201,6 +256,11 @@ def main(argv=None):
         help="Directory containing the source images (default: current directory)",
     )
     parser.add_argument(
+        "-g", "--glob",
+        default="*",
+        help="Glob pattern for source file names in --input-dir (default: '*')",
+    )
+    parser.add_argument(
         "-o", "--output",
         required=True,
         help="Output PDF file name, or (with --no-pdf) prefix for output JPEG files",
@@ -209,13 +269,6 @@ def main(argv=None):
         "--no-pdf",
         action="store_true",
         help="Skip PDF creation; save individual numbered JPEG files instead",
-    )
-    parser.add_argument(
-        "--no-fixed-crop",
-        action="store_true",
-        help="Skip the fixed right/top corner crop after rotation (step 3); "
-             "images keep their rotated size. --crop-width/--crop-height are "
-             "ignored when this is set.",
     )
     parser.add_argument(
         "--margin",
@@ -230,18 +283,25 @@ def main(argv=None):
         help="Grayscale darkness threshold for content detection, 0-255 (default: 200)",
     )
     parser.add_argument(
-        "--crop-width",
+        "--rotate",
         type=int,
-        default=2396,
-        help="Final cropped image width in pixels (default: 2396). Only "
-             "applies when the fixed corner crop is enabled.",
+        choices=(0, 90, 180, 270),
+        default=0,
+        help="Clockwise rotation in degrees after content cropping (default: 0)",
     )
     parser.add_argument(
-        "--crop-height",
-        type=int,
-        default=1656,
-        help="Final cropped image height in pixels (default: 1656). Only "
-             "applies when the fixed corner crop is enabled.",
+        "--crop",
+        type=parse_crop,
+        metavar="WxH+X+Y",
+        default=None,
+        help="Crop to WxH after rotation, with X/Y shifted inward from --crop-anchor. "
+             "No crop is applied when omitted.",
+    )
+    parser.add_argument(
+        "--crop-anchor",
+        choices=("tl", "tr", "bl", "br"),
+        default="tl",
+        help="Corner the --crop offsets are measured from: tl, tr, bl, br (default: tl)",
     )
     parser.add_argument(
         "--dpi",
@@ -262,7 +322,7 @@ def main(argv=None):
         print(f"Error: input directory '{input_dir}' does not exist", file=sys.stderr)
         return 1
 
-    image_paths = collect_images(input_dir)
+    image_paths = collect_images(input_dir, args.glob)
     if not image_paths:
         print(f"Error: no images found in '{input_dir}'", file=sys.stderr)
         return 1
@@ -273,8 +333,8 @@ def main(argv=None):
     for path in image_paths:
         try:
             im = process_image(path, args.margin, args.threshold,
-                               args.crop_width, args.crop_height,
-                               crop_fixed=not args.no_fixed_crop)
+                               crop=args.crop, crop_anchor=args.crop_anchor,
+                               rotate=args.rotate)
             processed.append(im)
             print(f"  {path.name}: {im.size[0]}x{im.size[1]} @ {args.dpi} dpi")
         except Exception as exc:  # keep going with the remaining images

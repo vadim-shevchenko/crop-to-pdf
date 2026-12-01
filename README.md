@@ -5,9 +5,10 @@
 
 ```bash
 python3 crop_to_pdf.py --output result.pdf
-# or for another image set:
+# rotate clockwise, then crop 2396x1656 from the top-left corner:
 python3 crop_to_pdf.py --input-dir ./photos --output result.pdf \
-    --crop-width 2396 --crop-height 1656 --dpi 300 --margin 25 --threshold 200
+    --rotate 90 --crop 2396x1656+0+0 --crop-anchor tl \
+    --dpi 300 --margin 25 --threshold 200
 ```
 
 ## `--no-pdf` mode — save individual numbered JPEG files
@@ -15,18 +16,17 @@ With `--no-pdf`, PDF creation is skipped. `--output` becomes the prefix for the
 output JPEG files, which are numbered according to the name-sorted order:
 `<output>_001.jpg`, `<output>_002.jpg`, ...
 
-Each JPEG is cropped/rotated to `2396×1656` (default) at `--dpi` (default 300),
-unless `--no-fixed-crop` is set, which keeps each image at its rotated size.
-`--max-size` caps each file in MB (default 1.0) by lowering JPEG quality while
-keeping dimensions and DPI unchanged.
+By default each image is kept at its rotated size. Add `--crop` to produce a
+fixed size instead. `--max-size` caps each file in MB (default 1.0) by lowering
+JPEG quality while keeping dimensions and DPI unchanged.
 
 ```bash
-# JPEG output, prefixed 'cropped', max 1 MB per file
+# JPEG output, prefixed 'cropped', max 1 MB per file, no cropping
 python3 crop_to_pdf.py --no-pdf --output cropped --max-size 1
 
 # Custom size cap (e.g. 500 KB) and input directory
 python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
-    --crop-width 2396 --crop-height 1656 --dpi 300 --max-size 0.5
+    --crop 2396x1656+0+0 --crop-anchor br --dpi 300 --max-size 0.5
 ```
 
 ## Options
@@ -35,13 +35,41 @@ python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
 |----------|---------|-------------|
 | `-o, --output` | (required) | PDF file name, or JPEG prefix with `--no-pdf` |
 | `--no-pdf` | off | Save numbered JPEGs instead of a PDF |
-| `--no-fixed-crop` | off | Skip the fixed right/top corner crop (step 3); images keep their rotated size |
 | `-i, --input-dir` | `.` | Directory with source images |
+| `-g, --glob` | `*` | Glob pattern for source file names (e.g. `'scan-*.jpg'`); matched against names in `--input-dir`, not subdirectories |
 | `--margin` | 20 | Extra margin (px) around detected content |
 | `--threshold` | 200 | Grayscale darkness threshold for content (0-255) |
-| `--crop-width` | 2396 | Final cropped width in pixels (ignored with `--no-fixed-crop`) |
-| `--crop-height` | 1656 | Final cropped height in pixels (ignored with `--no-fixed-crop`) |
+| `--rotate` | 0 | Clockwise rotation in degrees: 0, 90, 180 or 270; applied after content cropping and before `--crop` |
+| `--crop` | none | Crop geometry `WxH+X+Y` applied to the rotated image; omit to keep the rotated size |
+| `--crop-anchor` | `tl` | Corner the `--crop` X/Y offsets are measured from: `tl`, `tr`, `bl`, `br` |
 | `--dpi` | 300 | Target resolution (dpi) |
 | `--max-size` | 1.0 | Max JPEG file size in MB (`--no-pdf` only) |
+
+## Rotation and cropping
+`--rotate` turns each content-cropped image clockwise by 0, 90, 180 or 270
+degrees using an exact transpose (no resampling). The default is `0`.
+
+`--crop WxH+X+Y` crops the rotated image to exactly `WxH`. X and Y are
+non-negative shifts measured inward from `--crop-anchor`:
+
+| Anchor | Crop box position |
+|--------|-------------------|
+| `tl` | left = X, top = Y |
+| `tr` | right = width − X, top = Y |
+| `bl` | left = X, bottom = height − Y |
+| `br` | right = width − X, bottom = height − Y |
+
+For example, `--crop 2396x1656+10+20 --crop-anchor tr` takes a 2396×1656 box
+10 px in from the right edge and 20 px down from the top edge. If the box would
+extend past an image edge, white padding is added so the result is always
+exactly `WxH`. `--crop-anchor` has no effect unless `--crop` is supplied.
+
+## Selecting input files
+`--glob` filters image files in `--input-dir` by their file name. Only files with
+a supported image extension are processed, regardless of the pattern.
+
+```bash
+python3 crop_to_pdf.py --input-dir ./photos --glob 'scan-*.jpg' --output result.pdf
+```
 
 Requirements: `pip install pillow numpy`
