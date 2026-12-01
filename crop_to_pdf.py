@@ -8,8 +8,9 @@ right/top corner, and either combine the results into a single landscape PDF
 or save them as individual numbered JPEG files.
 
 Pipeline per image:
-  1. Auto-detect the document content bounding box (non-background pixels)
-     and crop to it (with a configurable margin).
+  1. Auto-detect the document bounding box using dark-pixel density (which
+     ignores speckles/shadows) and, when visible, the page edge; crop to it
+     with a configurable margin.
   2. Rotate 90 degrees clockwise (exact transpose, no resampling).
   3. Crop the rotated image to --crop-width x --crop-height taken from the
      right/top corner of the rotated image (default 2396x1656). Skip this step
@@ -47,33 +48,119 @@ FILL_COLOR = (255, 255, 255)  # white padding colour
 DEFAULT_QUALITY = 95
 MIN_QUALITY = 1
 
+DEFAULT_THRESHOLD = 155
+DEFAULT_MIN_INK_FRACTION = 0.01
+EDGE_STRIP = 30           # pixels on each side of a candidate page edge
+EDGE_GAP = 3              # ignore pixels immediately around the edge itself
+EDGE_SMOOTH = 5           # box filter width for the brightness profile
+EDGE_MIN_CONTRAST = 10    # minimum paper-to-background brightness step
 
-def find_content_box(image, threshold=200):
+
+def _ink_box(gray, threshold, min_ink_fraction):
+    """Bounding box of rows/columns with a meaningful amount of dark ink."""
+    mask = gray < threshold
+    row_hits = mask.sum(axis=1)
+    col_hits = mask.sum(axis=0)
+
+    # A single dark pixel (JPEG noise, a shadow, a speckle) must not set a box edge.
+    min_row_hits = max(1, int(np.ceil(gray.shape[1] * min_ink_fraction)))
+    min_col_hits = max(1, int(np.ceil(gray.shape[0] * min_ink_fraction)))
+    rows = np.flatnonzero(row_hits >= min_row_hits)
+    cols = np.flatnonzero(col_hits >= min_col_hits)
+    if not len(rows) or not len(cols):
+        return None
+    return int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1
+
+
+def _edge_strength(before, after, profile, position, outward, threshold):
+    """Strength of a paper-to-background step between two narrow strips."""
+    if before.size == 0 or after.size == 0:
+        return None
+
+    # The paper side must be darker than the background side, but not ink.
+    # Comparing the 75th percentile keeps a few text pixels from hiding paper.
+    before_level = float(np.percentile(before, 75))
+    after_level = float(np.percentile(after, 75))
+    inside, outside = ((before_level, after_level) if outward > 0
+                       else (after_level, before_level))
+    if inside < threshold or outside < inside + EDGE_MIN_CONTRAST:
+        return None
+
+    gradient = (profile[position + 1] - profile[position] if outward > 0
+                else profile[position] - profile[position + 1])
+    return float(gradient)
+
+
+def _page_edge(gray, box, threshold, axis, outward):
+    """Find the strongest sustained page edge beyond one side of *box*."""
+    top, left, bottom, right = box
+    band = gray[top:bottom, :] if axis == 1 else gray[:, left:right]
+    if band.size == 0:
+        return 0.0, None
+    length = band.shape[1] if axis == 1 else band.shape[0]
+    mean_axis = 0 if axis == 1 else 1
+    profile = np.convolve(band.mean(axis=mean_axis),
+                          np.ones(EDGE_SMOOTH) / EDGE_SMOOTH, mode="same")
+    if outward > 0:
+        start, stop = (right if axis == 1 else bottom), length - 1
+    else:
+        start, stop = (left - 1 if axis == 1 else top - 1), -1
+
+    best_strength, best_position = 0.0, None
+    for position in range(start, stop, outward):
+        low = max(0, position - EDGE_GAP - EDGE_STRIP)
+        high = max(1, position - EDGE_GAP)
+        if axis == 1:
+            before = band[:, low:high]
+            after = band[:, min(length, position + EDGE_GAP):
+                         min(length, position + EDGE_GAP + EDGE_STRIP)]
+        else:
+            before = band[low:high, :]
+            after = band[min(length, position + EDGE_GAP):
+                         min(length, position + EDGE_GAP + EDGE_STRIP), :]
+        strength = _edge_strength(before, after, profile, position,
+                                  outward, threshold)
+        if strength is not None and strength > best_strength:
+            best_strength, best_position = strength, position
+    return best_strength, best_position
+
+
+def find_content_box(image, threshold=DEFAULT_THRESHOLD,
+                     min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
     """
     Return (top, left, bottom, right) of the document content inside *image*.
 
-    Content is anything darker than *threshold* on the grayscale channel,
-    i.e. the document against a lighter background. Returns None when no
-    content is found.
+    A row or column counts as content only when at least *min_ink_fraction* of
+    its pixels are darker than *threshold*. This ignores isolated dark pixels
+    in a bright surround. When the page edge is visible as a sustained
+    brightness step, the ink box is expanded to include the page's blank
+    margins. Returns None when no content is found.
     """
     gray = np.array(image.convert("L"))
-    mask = gray < threshold
-    if not mask.any():
+    box = _ink_box(gray, threshold, min_ink_fraction)
+    if box is None:
         return None
 
-    rows = np.any(mask, axis=1)
-    cols = np.any(mask, axis=0)
-
-    top = int(np.argmax(rows))
-    bottom = int(len(rows) - np.argmax(rows[::-1]))
-    left = int(np.argmax(cols))
-    right = int(len(cols) - np.argmax(cols[::-1]))
+    top, left, bottom, right = box
+    strength, position = _page_edge(gray, box, threshold, axis=1, outward=1)
+    if strength > 0:
+        right = position
+    strength, position = _page_edge(gray, box, threshold, axis=0, outward=1)
+    if strength > 0:
+        bottom = position
+    strength, position = _page_edge(gray, box, threshold, axis=1, outward=-1)
+    if strength > 0:
+        left = position + 1
+    strength, position = _page_edge(gray, box, threshold, axis=0, outward=-1)
+    if strength > 0:
+        top = position + 1
     return top, left, bottom, right
 
 
-def crop_to_content(image, margin=20, threshold=200):
+def crop_to_content(image, margin=0, threshold=DEFAULT_THRESHOLD,
+                    min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
     """Crop *image* to its document content with *margin* pixels around it."""
-    box = find_content_box(image, threshold)
+    box = find_content_box(image, threshold, min_ink_fraction)
     if box is None:
         return image
 
@@ -126,12 +213,14 @@ def collect_images(input_dir):
 
 
 def process_image(path, margin, threshold, crop_width, crop_height,
-                  crop_fixed=True):
+                  crop_fixed=True,
+                  min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
     """Open, content-crop, rotate 90 CW, then fixed-crop from right/top."""
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.load()
-        im = crop_to_content(im, margin=margin, threshold=threshold)
+        im = crop_to_content(im, margin=margin, threshold=threshold,
+                             min_ink_fraction=min_ink_fraction)
         im = rotate_clockwise_90(im)
         if crop_fixed:
             im = crop_fixed_from_right_top(im, crop_width, crop_height)
@@ -220,14 +309,22 @@ def main(argv=None):
     parser.add_argument(
         "--margin",
         type=int,
-        default=20,
-        help="Extra margin (pixels) kept around the detected content (default: 20)",
+        default=0,
+        help="Extra margin (pixels) kept around the detected content (default: 0)",
     )
     parser.add_argument(
         "--threshold",
         type=int,
-        default=200,
-        help="Grayscale darkness threshold for content detection, 0-255 (default: 200)",
+        default=DEFAULT_THRESHOLD,
+        help="Grayscale darkness threshold for content detection, 0-255 "
+             f"(default: {DEFAULT_THRESHOLD})",
+    )
+    parser.add_argument(
+        "--min-ink-fraction",
+        type=float,
+        default=DEFAULT_MIN_INK_FRACTION,
+        help="Minimum fraction of dark pixels required for a row/column to "
+             f"count as content (default: {DEFAULT_MIN_INK_FRACTION})",
     )
     parser.add_argument(
         "--crop-width",
@@ -274,7 +371,8 @@ def main(argv=None):
         try:
             im = process_image(path, args.margin, args.threshold,
                                args.crop_width, args.crop_height,
-                               crop_fixed=not args.no_fixed_crop)
+                               crop_fixed=not args.no_fixed_crop,
+                               min_ink_fraction=args.min_ink_fraction)
             processed.append(im)
             print(f"  {path.name}: {im.size[0]}x{im.size[1]} @ {args.dpi} dpi")
         except Exception as exc:  # keep going with the remaining images
