@@ -1,6 +1,6 @@
 # crop-to-pdf
 
-`crop-to-pdf` is a small Python command-line utility for turning photos of documents into clean output files. For each input image, it can auto-detect and crop to the document content, or apply a fixed manual crop (`WxH+X+Y`) from a chosen source corner. It can optionally rotate the cropped result, then either combine all processed images into a single PDF or save them as numbered JPEG files.
+`crop-to-pdf` is a small Python command-line utility for turning photos of documents into clean output files. For each input image, it can auto-detect and crop to the document content, apply a fixed manual crop (`WxH+X+Y`) from a chosen source corner, or skip cropping entirely. It can optionally rotate the result, then either combine all processed images into a single PDF or save them as numbered JPEG files.
 
 ## Usage
 
@@ -29,12 +29,13 @@ output JPEG files, which are numbered according to the name-sorted order:
 Without `--crop`, each image is auto-cropped to its detected content and then
 rotated, so it keeps its rotated size. Add `--crop` to crop the source image to
 a fixed size before rotation; the manual crop replaces the automatic content
-crop. `--max-size` caps each file in MB (default 1.0) by lowering JPEG quality
-while keeping dimensions and DPI unchanged.
+crop. Add `--no-crop` to skip cropping entirely and only rotate. `--max-size`
+caps each file in MB (default 1.0) by lowering JPEG quality while keeping
+dimensions and DPI unchanged.
 
 ```bash
 # JPEG output, prefixed 'cropped', max 1 MB per file, no cropping
-python3 crop_to_pdf.py --no-pdf --output cropped --max-size 1
+python3 crop_to_pdf.py --no-pdf --output cropped --no-crop --max-size 1
 
 # Custom size cap (e.g. 500 KB) and a manual crop from the bottom-right corner
 python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
@@ -47,6 +48,7 @@ python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
 |----------|---------|-------------|
 | `-o, --output` | (required) | PDF file name, or JPEG prefix with `--no-pdf` |
 | `--no-pdf` | off | Save numbered JPEGs instead of a PDF |
+| `--no-crop` | off | Skip all cropping (automatic and `--crop`); rotation still applies |
 | `-i, --input-dir` | `.` | Directory with source images |
 | `-g, --glob` | `*` | Glob pattern for source file names (e.g. `'scan-*.jpg'`); matched against names in `--input-dir`, not subdirectories |
 | `--margin` | 0 | Extra margin (px) around detected content; used only without `--crop` |
@@ -61,13 +63,17 @@ python3 crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
 When `--crop` is supplied, the cropped source is exactly the requested pixel
 size before rotation, padding with white where needed. `--margin`,
 `--threshold`, and `--min-ink-fraction` only affect the automatic crop and are
-ignored when `--crop` is supplied.
+ignored when `--crop` is supplied. `--no-crop` disables both the automatic and
+manual crops; it takes precedence over `--crop`, and all crop-related options
+are ignored when it is set.
 
 ### Cropping and rotation
 Without `--crop`, each source image is first cropped to its detected document
 content, then rotated. With `--crop`, the manual crop is applied to the source
 image instead and the automatic content crop is skipped, so the crop
 coordinates refer to the original photo; the cropped result is then rotated.
+With `--no-crop`, the source image is passed through unchanged (apart from
+rotation), so the output keeps the full source dimensions.
 
 `--rotate` turns the cropped image clockwise by 0, 90, 180 or 270 degrees using
 an exact transpose (no resampling). The default is `0`.
@@ -104,7 +110,8 @@ The mapping changes with `--rotate`; without rotation, the anchor names refer
 to the same corner in both the source and the output.
 
 ### Content detection
-This automatic crop applies only when `--crop` is omitted. A row or column
+This automatic crop applies only when both `--crop` and `--no-crop` are
+omitted. A row or column
 counts as content only when at least `--min-ink-fraction` of its pixels are
 darker than `--threshold`. This ignores isolated dark pixels
 (JPEG noise, shadows, speckles) that would otherwise stretch the box to the

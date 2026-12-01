@@ -7,12 +7,14 @@ them clockwise, and either combine the results into a single PDF or save them
 as numbered JPEG files.
 
 Pipeline per image:
-  1. If --crop WxH+X+Y is given, crop the source image to exactly WxH. X and Y
-     shift inward from --crop-anchor (tl/tr/bl/br, default tl); this replaces
-     the automatic content crop. White padding is added where a crop box
-     extends past an image edge. Otherwise, auto-detect the document bounding
-     box using dark-pixel density (which ignores speckles/shadows) and, when
-     visible, the page edge; crop to it with a configurable margin.
+  1. Crop (unless --no-crop is given). If --crop WxH+X+Y is given, crop the
+     source image to exactly WxH. X and Y shift inward from --crop-anchor
+     (tl/tr/bl/br, default tl); this replaces the automatic content crop.
+     White padding is added where a crop box extends past an image edge.
+     Otherwise, auto-detect the document bounding box using dark-pixel
+     density (which ignores speckles/shadows) and, when visible, the page
+     edge; crop to it with a configurable margin. --no-crop skips both the
+     manual and automatic crops.
   2. Rotate clockwise by --rotate (0/90/180/270, default 0; exact transpose,
      no resampling).
   3. Tag the result with --dpi (default 300).
@@ -32,6 +34,8 @@ Usage:
         --crop 1656x2396+20+10 --crop-anchor tl --rotate 90
     python crop_to_pdf.py --no-pdf --output cropped --input-dir ./photos \
         --crop 1656x2396+0+0 --dpi 300 --max-size 1
+    python crop_to_pdf.py --input-dir ./photos --output result.pdf --no-crop \
+        --rotate 90
 
 Requirements:
     pip install pillow numpy
@@ -271,19 +275,21 @@ def collect_images(input_dir, pattern="*"):
 
 
 def process_image(path, margin, threshold, crop=None, crop_anchor="tl", rotate=0, *,
-                  min_ink_fraction=DEFAULT_MIN_INK_FRACTION):
+                  min_ink_fraction=DEFAULT_MIN_INK_FRACTION, no_crop=False):
     """
     Open, crop from an anchor on the source (or content-crop automatically),
     then rotate clockwise. A manual crop replaces the automatic content crop.
+    With *no_crop*, both crops are skipped and only rotation is applied.
     """
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.load()
-        if crop is not None:
-            im = crop_from_anchor(im, crop, crop_anchor)
-        else:
-            im = crop_to_content(im, margin=margin, threshold=threshold,
-                                 min_ink_fraction=min_ink_fraction)
+        if not no_crop:
+            if crop is not None:
+                im = crop_from_anchor(im, crop, crop_anchor)
+            else:
+                im = crop_to_content(im, margin=margin, threshold=threshold,
+                                     min_ink_fraction=min_ink_fraction)
         im = rotate_clockwise(im, rotate)
         return im
 
@@ -366,6 +372,12 @@ def main(argv=None):
         help="Skip PDF creation; save individual numbered JPEG files instead",
     )
     parser.add_argument(
+        "--no-crop",
+        action="store_true",
+        help="Skip cropping entirely: neither the automatic content crop nor "
+             "--crop is applied. Rotation and output still run.",
+    )
+    parser.add_argument(
         "--margin",
         type=int,
         default=0,
@@ -443,7 +455,7 @@ def main(argv=None):
             im = process_image(
                 path, args.margin, args.threshold,
                 crop=args.crop, crop_anchor=args.crop_anchor, rotate=args.rotate,
-                min_ink_fraction=args.min_ink_fraction,
+                min_ink_fraction=args.min_ink_fraction, no_crop=args.no_crop,
             )
             processed.append(im)
             print(f"  {path.name}: {im.size[0]}x{im.size[1]} @ {args.dpi} dpi")

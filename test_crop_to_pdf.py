@@ -239,6 +239,31 @@ class MainCropTests(unittest.TestCase):
 
         self.assertGreater(mean_brightness(saved), 220)
 
+    def test_no_crop_skips_automatic_content_crop(self):
+        # Without --no-crop the black square would be auto-cropped to 2x2.
+        source = Image.new("RGB", (10, 10), (255, 255, 255))
+        source.paste((0, 0, 0), (5, 5, 7, 7))
+
+        saved = self.save_single_jpeg(source, "--no-crop")
+
+        self.assertEqual(saved.size, (10, 10))
+
+    def test_no_crop_overrides_manual_crop(self):
+        source = Image.new("RGB", (10, 10), (255, 255, 255))
+        source.paste((0, 0, 0), (5, 5, 7, 7))
+
+        saved = self.save_single_jpeg(source, "--no-crop", "--crop", "2x2+0+0")
+
+        self.assertEqual(saved.size, (10, 10))
+        self.assertGreater(mean_brightness(saved), 220)
+
+    def test_no_crop_still_rotates(self):
+        source = Image.new("RGB", (2, 3), (10, 10, 10))
+
+        saved = self.save_single_jpeg(source, "--no-crop", "--rotate", "90")
+
+        self.assertEqual(saved.size, (3, 2))
+
 
 def gradient_photo():
     """
@@ -331,6 +356,17 @@ class PipelineTest(unittest.TestCase):
         width, height = rotated.size
         self.assertLessEqual(width, 700)   # rotated width = cropped height
         self.assertLessEqual(height, 480)  # rotated height = cropped width
+
+    def test_process_image_no_crop_skips_content_crop_but_rotates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "page.png"
+            gradient_photo().save(path)
+            rotated = process_image(
+                path, margin=0, threshold=DEFAULT_THRESHOLD, rotate=90,
+                no_crop=True,
+            )
+
+        self.assertEqual(rotated.size, (1000, 700))
 
     def test_cli_accepts_min_ink_fraction(self):
         """The new tuning knob must be reachable from the command line."""
